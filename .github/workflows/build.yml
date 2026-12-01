@@ -25,10 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install host ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Generate fixtures
-        run: bash scripts/gen-fixtures.sh fixtures
+      - name: Generate fixtures in Alpine
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            alpine:3.21 \
+            sh -c "apk add --no-cache bash ffmpeg && bash scripts/gen-fixtures.sh /work/fixtures"
       - uses: actions/upload-artifact@v4
         with:
           name: smoke-fixtures
@@ -84,7 +86,17 @@ jobs:
           name: verified-sources
           path: sources
       - name: Install mingw-w64 toolchain
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm zip xz-utils perl file
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq && \
+               timeout 180 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nasm zip xz-utils perl file; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed, retrying..." >&2
+            sleep 5
+          done
+          exit 1
       - name: Cross-compile static windows-amd64 binary
         run: bash scripts/build-windows-amd64.sh sources dist
       - uses: actions/upload-artifact@v4
