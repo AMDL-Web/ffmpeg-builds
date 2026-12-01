@@ -8,7 +8,7 @@ OUT_DIR="${1:?usage: gen-fixtures.sh <out_dir>}"
 mkdir -p "$OUT_DIR"
 
 echo "==> Generating audio/video fixtures with host ffmpeg"
-ffmpeg -version | head -n 2
+ffmpeg -version | sed -n '1,2p'
 
 # 1. Fragmented AAC-LC (44.1 kHz stereo, 2s)
 ffmpeg -nostdin -y -v error \
