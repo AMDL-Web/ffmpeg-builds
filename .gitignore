@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+sources/
+dist/
+fixtures/
+release-assets/
