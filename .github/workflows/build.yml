@@ -1,0 +1,312 @@
+name: Build and release minimal LGPL FFmpeg
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. ffmpeg-8.1.4-amdl.1); leave empty for a dry run'
+        required: false
+        default: ''
+      publish:
+        description: 'Publish GitHub Release after all 4 platforms pass smoke tests'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    name: Generate smoke fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Generate fixtures
+        run: bash scripts/gen-fixtures.sh fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-fixtures
+          path: fixtures/
+          if-no-files-found: error
+
+  sources:
+    name: Fetch verified upstream sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify FFmpeg + zlib tarballs
+        run: bash scripts/fetch-sources.sh sources
+      - name: Archive build scripts for LGPL compliance
+        run: git archive --format=tar.gz --prefix=ffmpeg-builds/ -o sources/ffmpeg-builds-source.tar.gz HEAD && (cd sources && sha256sum ffmpeg-builds-source.tar.gz > ffmpeg-builds-source.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-sources
+          path: sources/
+          if-no-files-found: error
+
+  build-linux-amd64:
+    name: Build linux-amd64
+    needs: sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sources
+          path: sources
+      - name: Build static musl binary in Alpine
+        run: |
+          docker run --rm \
+            -e GITHUB_SHA="${GITHUB_SHA}" \
+            -v "$PWD:/work" -w /work \
+            alpine:3.21 \
+            sh -c "apk add --no-cache bash build-base nasm xz zip binutils file perl && bash scripts/build-linux-amd64.sh /work/sources /work/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-amd64
+          path: dist/
+          if-no-files-found: error
+
+  build-windows-amd64:
+    name: Build windows-amd64
+    needs: sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sources
+          path: sources
+      - name: Install mingw-w64 toolchain
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm zip xz-utils perl file
+      - name: Cross-compile static windows-amd64 binary
+        run: bash scripts/build-windows-amd64.sh sources dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-amd64
+          path: dist/
+          if-no-files-found: error
+
+  build-darwin-arm64:
+    name: Build & smoke darwin-arm64
+    needs: [sources, fixtures]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sources
+          path: sources
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-fixtures
+          path: fixtures
+      - name: Build darwin-arm64 binary
+        run: bash scripts/build-darwin.sh arm64 sources dist
+      - name: Smoke test packaged ZIP
+        run: |
+          source versions.env
+          python3 scripts/smoke-test.py \
+            --zip "dist/ffmpeg-${FFMPEG_VERSION}-darwin-arm64.zip" \
+            --fixtures fixtures \
+            --expected-version "${FFMPEG_VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-darwin-arm64
+          path: dist/
+          if-no-files-found: error
+
+  build-darwin-amd64:
+    name: Build & smoke darwin-amd64
+    needs: [sources, fixtures]
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sources
+          path: sources
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-fixtures
+          path: fixtures
+      - name: Install nasm
+        run: brew install nasm
+      - name: Build darwin-amd64 binary
+        run: bash scripts/build-darwin.sh amd64 sources dist
+      - name: Smoke test packaged ZIP
+        run: |
+          source versions.env
+          python3 scripts/smoke-test.py \
+            --zip "dist/ffmpeg-${FFMPEG_VERSION}-darwin-amd64.zip" \
+            --fixtures fixtures \
+            --expected-version "${FFMPEG_VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-darwin-amd64
+          path: dist/
+          if-no-files-found: error
+
+  smoke-linux-amd64:
+    name: Smoke linux-amd64
+    needs: [build-linux-amd64, fixtures]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-amd64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-fixtures
+          path: fixtures
+      - name: Smoke test packaged ZIP on Ubuntu
+        run: |
+          source versions.env
+          python3 scripts/smoke-test.py \
+            --zip "dist/ffmpeg-${FFMPEG_VERSION}-linux-amd64.zip" \
+            --fixtures fixtures \
+            --expected-version "${FFMPEG_VERSION}"
+
+  smoke-windows-amd64:
+    name: Smoke windows-amd64
+    needs: [build-windows-amd64, fixtures]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-windows-amd64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-fixtures
+          path: fixtures
+      - name: Smoke test packaged ZIP on Windows
+        shell: bash
+        run: |
+          source versions.env
+          python scripts/smoke-test.py \
+            --zip "dist/ffmpeg-${FFMPEG_VERSION}-windows-amd64.zip" \
+            --fixtures fixtures \
+            --expected-version "${FFMPEG_VERSION}"
+
+  publish:
+    name: Publish release
+    needs: [sources, build-darwin-arm64, build-darwin-amd64, smoke-linux-amd64, smoke-windows-amd64]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sources
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-darwin-arm64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-darwin-amd64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-amd64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-windows-amd64
+          path: release-assets
+      - name: Generate manifest.json and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          set -a
+          source versions.env
+          set +a
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["REPO"]
+          commit = os.environ["COMMIT"]
+          version = os.environ["FFMPEG_VERSION"]
+          assets_dir = "release-assets"
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          platforms = {}
+          for key in ["darwin-arm64", "darwin-amd64", "linux-amd64", "windows-amd64"]:
+              asset = f"ffmpeg-{version}-{key}.zip"
+              path = os.path.join(assets_dir, asset)
+              platforms[key] = {
+                  "asset": asset,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{asset}",
+                  "sha256": sha256(path),
+                  "size": os.path.getsize(path),
+              }
+
+          manifest = {
+              "repo": repo,
+              "tag": tag,
+              "commit": commit,
+              "version": version,
+              "license": "LGPL-2.1-or-later",
+              "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          with open(os.path.join(assets_dir, "manifest.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          sums = []
+          for name in sorted(os.listdir(assets_dir)):
+              if name.endswith(".sha256") or name == "SHA256SUMS":
+                  continue
+              p = os.path.join(assets_dir, name)
+              if os.path.isfile(p):
+                  sums.append(f"{sha256(p)}  {name}\n")
+          with open(os.path.join(assets_dir, "SHA256SUMS"), "w", encoding="utf-8") as f:
+              f.writelines(sums)
+          PY
+          cat release-assets/manifest.json
+          cat release-assets/SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          source versions.env
+          cat > release-notes.md <<EOF
+          Minimal static **LGPL 2.1+** FFmpeg ${FFMPEG_VERSION} builds for AMDL Desktop.
+
+          - Verified across \`darwin-arm64\`, \`darwin-amd64\`, \`linux-amd64\`, and \`windows-amd64\`.
+          - Built with \`--disable-gpl --disable-nonfree --disable-version3 --disable-everything\` and only the components AMDL uses.
+          - Exact unmodified upstream source archives (\`ffmpeg-${FFMPEG_VERSION}.tar.xz\`, \`zlib-${ZLIB_VERSION}.tar.xz\`) and build scripts (\`ffmpeg-builds-source.tar.gz\`) are attached for LGPL 2.1+ compliance.
+          EOF
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --title "FFmpeg ${FFMPEG_VERSION} (${RELEASE_TAG})" \
+            --notes-file release-notes.md \
+            --target "$GITHUB_SHA"
