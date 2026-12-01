@@ -28,10 +28,12 @@ esac
 
 SRC_DIR="${2:-$ROOT_DIR/sources}"
 OUT_DIR="${3:-$ROOT_DIR/dist}"
+mkdir -p "$OUT_DIR"
+SRC_DIR="$(cd "$SRC_DIR" && pwd)"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-mkdir -p "$OUT_DIR"
 PREFIX="$WORK_DIR/prefix"
 mkdir -p "$PREFIX"
 

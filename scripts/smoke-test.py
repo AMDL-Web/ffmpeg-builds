@@ -131,10 +131,11 @@ def main() -> None:
         parts = first_line.split()
         if len(parts) < 3 or parts[1] != "version" or parts[2] != args.expected_version:
             raise RuntimeError(f"version mismatch: got {first_line!r}, want {args.expected_version!r}")
-        if "--enable-gpl" in ver or "--enable-nonfree" in ver:
-            raise RuntimeError(f"GPL/nonfree flag found in ffmpeg -version:\n{ver}")
-        if "LGPL" not in ver:
-            raise RuntimeError(f"LGPL notice missing in ffmpeg -version:\n{ver}")
+        if "--enable-gpl" in ver or "--enable-nonfree" in ver or "--enable-version3" in ver:
+            raise RuntimeError(f"GPL/nonfree/version3 flag found in ffmpeg -version:\n{ver}")
+        lic = run_cmd([ff, "-L"]).stdout.decode("utf-8", "replace")
+        if "Lesser General Public License" not in lic:
+            raise RuntimeError(f"LGPL notice missing in ffmpeg -L:\n{lic}")
 
         # 2. Streamed stdin flatten (exact internal/media/mp4.go:178 command)
         flatten_cases = [
